@@ -7,7 +7,7 @@ import { parseAdtError } from '../lib/errors';
 import { NESTED_TYPES, encodeAbapName, buildFunctionModuleUrl } from '../lib/urlBuilder';
 
 /** Function signature matching Server.elicitInput — injected from AbapAdtServer. */
-export type ElicitFn = (params: any) => Promise<{ action: string; content?: Record<string, any> }>;
+export type ElicitFn = (params: any, options?: { timeout?: number }) => Promise<{ action: string; content?: Record<string, any> }>;
 
 /** Send a progress/status message visible in the Claude Code UI. */
 export type NotifyFn = (level: 'info' | 'warning' | 'error', message: string) => Promise<void>;
@@ -20,7 +20,13 @@ export type SamplingFn = (systemPrompt: string, userMessage: string, maxTokens?:
  * Kept short: on transports where these are answered a human is looking at a dialog, and on
  * transports where they are not, every second here is dead time in front of a real error.
  */
-const INTERACTION_TIMEOUT_MS = Number(process.env.MCP_INTERACTION_TIMEOUT_MS ?? 5000);
+export const INTERACTION_TIMEOUT_MS = Number(process.env.MCP_INTERACTION_TIMEOUT_MS ?? 5000);
+
+/**
+ * Local patch 30.11.2026: how long a destructive confirmation (delete, transport release/delete)
+ * waits for the human. Unlike other prompts, an unanswered confirmation means "no".
+ */
+const CONFIRM_TIMEOUT_MS = Number(process.env.MCP_CONFIRM_TIMEOUT_MS ?? 120000);
 
 export abstract class BaseHandler {
   /** Monotonic counter used to generate unique temp-class names in runClassrun. */
@@ -71,7 +77,11 @@ export abstract class BaseHandler {
    *
    * Returns null if the client does not answer in time.
    */
-  private async withInteractionTimeout<T>(label: string, fn: () => Promise<T>): Promise<T | null> {
+  private async withInteractionTimeout<T>(
+    label: string,
+    fn: () => Promise<T>,
+    timeoutMs: number = INTERACTION_TIMEOUT_MS
+  ): Promise<T | null> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const pending = fn();
     // The race may leave `pending` unsettled — swallow a later rejection so it is never unhandled.
@@ -81,9 +91,9 @@ export abstract class BaseHandler {
         pending,
         new Promise<null>(resolve => {
           timer = setTimeout(() => {
-            console.error(`[ELICIT] ${label}: no client response in ${INTERACTION_TIMEOUT_MS}ms — continuing without it`);
+            console.error(`[ELICIT] ${label}: no client response in ${timeoutMs}ms`);
             resolve(null);
-          }, INTERACTION_TIMEOUT_MS);
+          }, timeoutMs);
         })
       ]);
     } finally {
@@ -109,9 +119,20 @@ export abstract class BaseHandler {
 
   /**
    * Request confirmation from the user via MCP elicitation.
-   * Falls back to proceeding without confirmation if elicitation is not available.
+   *
+   * Local patch 30.11.2026 — fail closed: if the client supports elicitation, only an explicit
+   * "Confirm" proceeds. No answer within the timeout, a decline/cancel, or an error → false.
+   * If the client does not support elicitation at all, behaviour is unchanged (proceed): the
+   * agent is then bound by its own rules to get consent in chat.
+   *
+   * `timeoutMs`: destructive actions use CONFIRM_TIMEOUT_MS (default 2 min) so a human can read
+   * the form; optional offers (e.g. "activate dependents too?") pass a short timeout.
    */
-  protected async confirmWithUser(message: string, details?: Record<string, string>): Promise<boolean> {
+  protected async confirmWithUser(
+    message: string,
+    details?: Record<string, string>,
+    timeoutMs: number = CONFIRM_TIMEOUT_MS
+  ): Promise<boolean> {
     if (!this._elicit) return true;
     try {
       const properties: Record<string, any> = {
@@ -122,17 +143,24 @@ export abstract class BaseHandler {
           properties[key] = { type: 'string', title: key, description: value, default: value };
         }
       }
+      // SDK request timeout slightly above ours, so our race decides and logs the outcome.
       const result = await this.withInteractionTimeout('confirmWithUser', () => this._elicit!({
         message,
         requestedSchema: { type: 'object' as const, properties, required: ['confirm'] }
-      }));
-      // No answer: same fallback as "elicitation unavailable" above — proceed.
-      if (!result) return true;
+      }, { timeout: timeoutMs + 5000 }), timeoutMs);
+      // No answer in time: treat as "no".
+      if (!result) {
+        console.error('[ELICIT] confirmWithUser: no answer — cancelled');
+        return false;
+      }
       if (result.action !== 'accept') return false;
       return result.content?.confirm === true;
     } catch (e: any) {
-      console.error(`[ELICIT] confirmWithUser failed: ${e.message}`, e.code || '', e.stack?.split('\n')[1] || '');
-      return true;
+      const msg: string = e?.message || '';
+      // Client has no form elicitation at all: keep the pre-patch behaviour (proceed).
+      if (/does not support .*elicitation/i.test(msg)) return true;
+      console.error(`[ELICIT] confirmWithUser failed — cancelled: ${msg}`, e?.code || '', e?.stack?.split('\n')[1] || '');
+      return false;
     }
   }
 

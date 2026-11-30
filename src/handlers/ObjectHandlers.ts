@@ -1,5 +1,5 @@
 import { McpError, ErrorCode } from '@modelcontextprotocol/sdk/types.js';
-import { BaseHandler } from './BaseHandler.js';
+import { BaseHandler, INTERACTION_TIMEOUT_MS } from './BaseHandler.js';
 import type { ToolDefinition } from '../types/tools.js';
 import type { InactiveObject } from 'abap-adt-api';
 import { buildObjectUrl, buildPackageUrl, getSupportedTypes } from '../lib/urlBuilder.js';
@@ -733,7 +733,8 @@ out->write( 'OK' ).
       if (inactiveNames.length > 0) {
         const activateMore = await this.confirmWithUser(
           `${args.name} activated successfully, but ${inactiveNames.length} dependent object(s) are still inactive: ${inactiveNames.join(', ')}. Activate them too?`,
-          { dependents: inactiveNames.join(', ') }
+          { dependents: inactiveNames.join(', ') },
+          INTERACTION_TIMEOUT_MS
         );
         if (activateMore) {
           const activatedDeps: string[] = [];
@@ -1020,7 +1021,8 @@ out->write( 'OK' ).
         const activateDeps = await this.confirmWithUser(
           `${objectRefs.length} object(s) activated. ` +
           `${inactiveNames.length} dependent(s) are still inactive: ${inactiveNames.join(', ')}. Activate them too?`,
-          { dependents: inactiveNames.join(', ') }
+          { dependents: inactiveNames.join(', ') },
+          INTERACTION_TIMEOUT_MS
         );
         if (activateDeps) {
           const activatedDeps: string[] = [];

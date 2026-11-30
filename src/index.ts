@@ -245,7 +245,7 @@ export class AbapAdtServer extends Server {
     this.defaultSystemId = defaultId;
     this.systems = new Map();
 
-    const elicitFn  = (params: any) => this.elicitInput(params);
+    const elicitFn  = (params: any, options?: { timeout?: number }) => this.elicitInput(params, options);
     const notifyFn  = async (level: 'info' | 'warning' | 'error', message: string) => {
       await this.sendLoggingMessage({ level, data: message });
     };
